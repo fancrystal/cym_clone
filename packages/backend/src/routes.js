@@ -64,6 +64,19 @@ export function routes(db, secret, uploadDir) {
     await mkdir(uploadDir, { recursive: true }); await writeFile(path.join(uploadDir, filename), b, { flag:'wx' })
     res.json({data:{url:`/api/uploads/${filename}`}})
   }))
+  const bannerData = body => {
+    const { image_url, title = '', sort_order = 0, is_active = true } = body
+    if (typeof image_url !== 'string' || !/^\/api\/uploads\/[a-f0-9]{40}\.(png|jpg|gif|webp)$/.test(image_url)) throw fail('请先上传轮播图片')
+    if (typeof title !== 'string' || title.length > 200) throw fail('标题不能超过 200 字')
+    if (!Number.isInteger(Number(sort_order)) || Number(sort_order) < -2147483648 || Number(sort_order) > 2147483647) throw fail('排序必须为整数')
+    if (![true, false, 0, 1].includes(is_active)) throw fail('启用状态无效')
+    return [image_url, title.trim(), Number(sort_order), is_active ? 1 : 0]
+  }
+  r.get('/banners', wrap(async (_req,res) => { const [data] = await db.query('SELECT id,image_url,title FROM banners WHERE is_active = 1 ORDER BY sort_order ASC, id ASC LIMIT 10'); res.json({data}) }))
+  r.get('/admin/banners', admin, wrap(async (_req,res) => { const [data] = await db.query('SELECT * FROM banners ORDER BY sort_order ASC, id ASC'); res.json({data}) }))
+  r.post('/admin/banners', admin, wrap(async (req,res) => { const [result] = await db.query('INSERT INTO banners (image_url,title,sort_order,is_active) VALUES (?,?,?,?)', bannerData(req.body)); res.json({data:{id:result.insertId}}) }))
+  r.put('/admin/banners/:id', admin, wrap(async (req,res) => { const [result] = await db.query('UPDATE banners SET image_url=?,title=?,sort_order=?,is_active=? WHERE id=?', [...bannerData(req.body), req.params.id]); if (!result.affectedRows) throw fail('轮播图不存在',404); res.json({ok:true}) }))
+  r.delete('/admin/banners/:id', admin, wrap(async (req,res) => { const [result] = await db.query('DELETE FROM banners WHERE id=?',[req.params.id]); if (!result.affectedRows) throw fail('轮播图不存在',404); res.json({ok:true}) }))
   const token = (id, role) => jwt.sign({ id, role }, secret, { expiresIn: '7d' })
   const transaction = async fn => {
     for (let attempt = 0; ; attempt += 1) {
