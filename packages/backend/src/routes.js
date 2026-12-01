@@ -1,3 +1,4 @@
+import { recordTeamGrowth, getTeamNotice, acknowledgeTeamNotice } from './commerce/team-notice.js'
 ﻿import express from 'express'
 import bcrypt from 'bcryptjs'
 import crypto from 'node:crypto'
@@ -90,6 +91,8 @@ export function routes(db, secret, uploadDir) {
       const [[parent]] = await c.query("SELECT id FROM users WHERE invite_code = ? AND is_root = 0 AND status = 'active' FOR UPDATE", [String(invite_code || '').toUpperCase()])
       if (!parent) throw fail('邀请码无效')
       const [result] = await c.query('INSERT INTO users (phone, username, password_hash, alipay_account, invite_code, parent_id) VALUES (?, ?, ?, ?, ?, ?)', [phone, username, hash, alipayEncrypted, crypto.randomBytes(6).toString('hex').toUpperCase(), parent.id])
+      await c.query('INSERT INTO team_notice_state (user_id) VALUES (?)', [result.insertId])
+      await recordTeamGrowth(c, result.insertId)
       return result.insertId
     })
     res.json({ token: token(id, 'user') })
@@ -135,6 +138,8 @@ export function routes(db, secret, uploadDir) {
     const [data] = await db.query('WITH RECURSIVE team AS (SELECT id, 1 depth FROM users WHERE parent_id = ? UNION ALL SELECT u.id, team.depth + 1 FROM users u JOIN team ON u.parent_id = team.id WHERE team.depth < 100) SELECT depth, COUNT(*) count FROM team GROUP BY depth ORDER BY depth', [req.identity.id])
     res.json({ data })
   }))
+  r.get('/team/notice', user, wrap(async (req,res)=>{res.json({data:{notice:await getTeamNotice(db,req.identity.id)}})}))
+  r.put('/team/notice', user, wrap(async (req,res)=>{const depth=req.body.to;if(!Number.isInteger(depth)||depth<1||depth>100)throw fail('????');await transaction(c=>acknowledgeTeamNotice(c,req.identity.id,depth));res.json({ok:true})}))
   r.get('/team/earnings', user, wrap(async (req,res)=>{const [[row]]=await db.query("SELECT COALESCE(SUM(amount),0) total_reward FROM coupon_transactions WHERE user_id=? AND type='reward'",[req.identity.id]);res.json({data:row})}))
   r.get('/withdrawals', user, wrap(async (req,res)=>{res.set('Cache-Control','no-store');const [data]=await db.query("SELECT id,amount,fee,net,CONCAT('****',account_last4) account_number,status,reason,created_at,reviewed_at,paid_at,transfer_note,(proof_file IS NOT NULL AND status='paid') has_proof FROM withdrawals WHERE user_id=? ORDER BY id DESC LIMIT 200",[req.identity.id]);res.json({data})}))
   r.post('/withdrawals', user, wrap(async(req,res)=>{
@@ -245,6 +250,8 @@ export function routes(db, secret, uploadDir) {
       let parentId=null
       if(parentPhone){const [[parent]]=await c.query("SELECT id FROM users WHERE phone=? AND is_root=0 AND status='active' FOR UPDATE",[parentPhone]);if(!parent)throw fail('上级不存在、已停用或为系统根账户');parentId=parent.id}
       const [created]=await c.query('INSERT INTO users (phone,username,password_hash,invite_code,parent_id,is_root,balance) VALUES (?,?,?,?,?,0,0)',[phone,username,hash,crypto.randomBytes(6).toString('hex').toUpperCase(),parentId])
+      await c.query('INSERT INTO team_notice_state (user_id) VALUES (?)', [created.insertId])
+      await recordTeamGrowth(c, created.insertId)
       if(cents>0){const rid=crypto.randomUUID(), fp=fingerprint([String(created.insertId),amount]);await c.query('UPDATE users SET balance=? WHERE id=?',[amount,created.insertId]);await c.query('INSERT INTO topups (admin_id,user_id,request_id,request_fingerprint,amount) VALUES (?,?,?,?,?)',[req.identity.id,created.insertId,rid,fp,amount]);await c.query("INSERT INTO coupon_transactions (user_id,type,amount,description) VALUES (?,'topup',?,'管理员创建用户并充值')",[created.insertId,amount])}
       return {id:created.insertId}
     })

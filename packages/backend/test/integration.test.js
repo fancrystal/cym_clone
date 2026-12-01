@@ -36,6 +36,7 @@ test('MySQL 注册、充值、购买、重复请求及转赠保持账目一致',
     const json = await response.json(); assert.equal(response.status, 200, JSON.stringify(json)); return json.data ?? json
   }
   const [created] = await db.query('INSERT INTO users (phone,username,password_hash,invite_code,purchase_count) VALUES (?,?,?,?,1)', [firstPhone,`test_${suffix}`,await bcrypt.hash('testpass',10),invite]); first=created.insertId
+  await db.query('INSERT INTO team_notice_state (user_id) VALUES (?)',[first])
   const registered = await call('/auth/register',{phone:childPhone,username:`child_${suffix}`,password:'testpass',invite_code:invite,alipay_account:'test@example.com'}); const childToken=registered.token
   const [[found]] = await db.query('SELECT id,parent_id FROM users WHERE phone=?',[childPhone]); child=found.id; assert.equal(found.parent_id,first)
   const admin = await call('/admin/login',{username:process.env.ADMIN_USERNAME || 'admin',password:process.env.ADMIN_PASSWORD})

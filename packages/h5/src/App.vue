@@ -30,8 +30,21 @@ const withdrawalPreview=computed(()=>{const n=Number(withdrawal.value.amount);re
 const purchaseId = ref(secureId()), transferId = ref(secureId())
 async function api(path, opts = {}) { const response = await fetch('/api' + path, { ...opts, headers: { 'Content-Type': 'application/json', ...(token.value ? { Authorization: `Bearer ${token.value}` } : {}), ...opts.headers }, body: opts.body ? JSON.stringify(opts.body) : undefined }); const data = await response.json(); if (!response.ok) throw new Error(data.message || '操作失败'); return data.data ?? data }
 function notify(error) { message.value = error?.message || error; setTimeout(() => message.value = '', 3500) }
-async function refresh() { try { products.value = await api('/products'); if (token.value) { me.value = await api('/me'); [orders.value, addresses.value, transactions.value, team.value,earnings.value,withdrawals.value,alipayStatus.value] = await Promise.all(['/orders','/addresses','/transactions','/team','/team/earnings','/withdrawals','/account/alipay'].map(x => api(x))); unreadCount.value = (await api('/orders/unread-count')).count; await supportCount(); addressId.value = addresses.value[0]?.id || '' } } catch(e) { notify(e) } }
-async function refreshNotices() { if (!token.value) return; try { const [list, unread] = await Promise.all([api('/orders'), api('/orders/unread-count')]); orders.value = list; unreadCount.value = unread.count; await supportCount() } catch { /* 后台暂不可用时保留上次状态，下次重试 */ } }
+let checkingTeamNotice = false
+async function checkTeamNotice() {
+  if (!token.value || checkingTeamNotice) return
+  checkingTeamNotice = true
+  try {
+    const { notice } = await api('/team/notice')
+    if (notice) {
+      const from = notice.from === 0 ? '暂无分组' : `第 ${notice.from} 组`
+      window.alert(`您的团队层级从${from}增加到第 ${notice.to} 组`)
+      await api('/team/notice', { method: 'PUT', body: { to: notice.to } })
+    }
+  } catch { /* 下次检查时重试 */ } finally { checkingTeamNotice = false }
+}
+async function refresh() { try { products.value = await api('/products'); if (token.value) { me.value = await api('/me'); [orders.value, addresses.value, transactions.value, team.value,earnings.value,withdrawals.value,alipayStatus.value] = await Promise.all(['/orders','/addresses','/transactions','/team','/team/earnings','/withdrawals','/account/alipay'].map(x => api(x))); unreadCount.value = (await api('/orders/unread-count')).count; await supportCount(); await checkTeamNotice(); addressId.value = addresses.value[0]?.id || '' } } catch(e) { notify(e) } }
+async function refreshNotices() { if (!token.value) return; try { const [list, unread] = await Promise.all([api('/orders'), api('/orders/unread-count')]); orders.value = list; unreadCount.value = unread.count; await supportCount(); await checkTeamNotice() } catch { /* 后台暂不可用时保留上次状态，下次重试 */ } }
 async function readNotice(order) { if (Number(order.notice_read)) return; try { await api('/orders/'+order.id+'/read',{method:'PUT'}); order.notice_read=1; unreadCount.value=(await api('/orders/unread-count')).count } catch(e) { notify(e) } }
 async function confirmReceipt(order) { if (busy.value || !window.confirm('确认已收到商品？')) return; busy.value=true; try { await api('/orders/'+order.id+'/confirm',{method:'PUT',body:{}}); await refreshNotices(); notify('已确认收货') } catch(e) { notify(e) } finally { busy.value=false } }
 async function login() { try { const result = await api('/auth/' + mode.value, { method:'POST', body:form.value }); token.value = result.token; localStorage.setItem('cym-token', token.value); await refresh(); tab.value = 'shop' } catch(e) { notify(e) } }

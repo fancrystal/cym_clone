@@ -21,6 +21,11 @@ try {
   if(!proofColumn.count)await connection.query('ALTER TABLE withdrawals ADD COLUMN proof_file VARCHAR(100) NULL, ADD COLUMN transfer_note VARCHAR(500) NULL')
   const [[accountColumn]]=await connection.query("SELECT CHARACTER_MAXIMUM_LENGTH AS max_length FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='withdrawals' AND COLUMN_NAME='account_number'")
   if(accountColumn.max_length<255)await connection.query('ALTER TABLE withdrawals MODIFY COLUMN account_number VARCHAR(255) NOT NULL')
+  await connection.query(`INSERT IGNORE INTO team_notice_state (user_id,highest_depth)
+    WITH RECURSIVE ancestry AS (
+      SELECT parent_id AS ancestor_id, 1 AS depth FROM users WHERE parent_id IS NOT NULL
+      UNION ALL SELECT u.parent_id, a.depth+1 FROM ancestry a JOIN users u ON u.id=a.ancestor_id WHERE u.parent_id IS NOT NULL AND a.depth<100
+    ) SELECT u.id, COALESCE(MAX(a.depth),0) FROM users u LEFT JOIN ancestry a ON a.ancestor_id=u.id GROUP BY u.id`)
   console.log('数据库表初始化完成')
 } finally {
   await connection.end()

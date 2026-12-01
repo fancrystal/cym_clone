@@ -14,6 +14,7 @@ try {
     if (!root) await c.query('INSERT INTO users (phone, username, password_hash, is_root) VALUES (?, ?, ?, 1)', ['18801620766', '商圈根账户', rootHash])
     const [[admin]] = await c.query('SELECT id FROM admins WHERE username=? FOR UPDATE', [process.env.ADMIN_USERNAME || 'admin'])
     if (!admin) await c.query('INSERT INTO admins (username,password_hash) VALUES (?,?)', [process.env.ADMIN_USERNAME || 'admin', adminHash])
+    await c.query('INSERT IGNORE INTO team_notice_state (user_id) SELECT id FROM users WHERE is_root=1')
     await c.commit()
   } catch (error) { await c.rollback(); throw error } finally { c.release() }
   console.log('根账户与管理员初始化完成；已有账户不会被重置。')
