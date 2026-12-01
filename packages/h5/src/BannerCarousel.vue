@@ -21,7 +21,7 @@ onMounted(async () => { mounted = true; document.addEventListener('visibilitycha
 onUnmounted(() => { mounted = false; stop(); document.removeEventListener('visibilitychange', visibility) })
 </script>
 <template>
-  <section ref="viewport" class="banner-carousel" aria-label="首页轮播" @touchstart.passive="touchStart" @touchmove="touchMove" @touchend="touchEnd" @touchcancel="touchEnd">
+  <section ref="viewport" class="banner-carousel" :class="{ fallback: !images.length }" aria-label="首页轮播" @touchstart.passive="touchStart" @touchmove="touchMove" @touchend="touchEnd" @touchcancel="touchEnd">
     <div class="banner-track" :class="{moving}" :style="{transform:`translateX(calc(${-100 * (slides.length > 1 ? index : 0)}% + ${drag}px))`}" @transitionend="transitionEnd">
       <img v-for="(slide, i) in loop" :key="i" :src="slide.image_url" :alt="slide.title || '首页轮播图片'" draggable="false">
     </div>
@@ -29,5 +29,5 @@ onUnmounted(() => { mounted = false; stop(); document.removeEventListener('visib
   </section>
 </template>
 <style scoped>
-.banner-carousel{position:relative;overflow:hidden;aspect-ratio:2/1;border-radius:0 0 12px 12px;background:#eee;touch-action:pan-y}.banner-track{height:100%;display:flex;will-change:transform}.banner-track.moving{transition:transform .35s ease}.banner-track img{flex:0 0 100%;width:100%;height:100%;object-fit:cover;user-select:none}.banner-dots{position:absolute;bottom:10px;left:50%;transform:translateX(-50%);display:flex;gap:6px}.banner-dots button{border:0;padding:0;width:7px;height:7px;border-radius:8px;background:#ffffff99;box-shadow:0 1px 4px #0005}.banner-dots button.active{width:18px;background:white}
+.banner-carousel{position:relative;overflow:hidden;aspect-ratio:2/1;border-radius:0 0 12px 12px;background:#eee;touch-action:pan-y}.banner-track{height:100%;display:flex;will-change:transform}.banner-carousel.fallback{aspect-ratio:900/258}.banner-carousel.fallback .banner-track img{height:auto;align-self:flex-start;transform:translateY(-5.721968%)}.banner-track.moving{transition:transform .35s ease}.banner-track img{flex:0 0 100%;width:100%;height:100%;object-fit:cover;user-select:none}.banner-dots{position:absolute;bottom:10px;left:50%;transform:translateX(-50%);display:flex;gap:6px}.banner-dots button{border:0;padding:0;width:7px;height:7px;border-radius:8px;background:#ffffff99;box-shadow:0 1px 4px #0005}.banner-dots button.active{width:18px;background:white}
 </style>
