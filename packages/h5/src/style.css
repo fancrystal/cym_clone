@@ -26,3 +26,8 @@
 .rongjue svg { width:28px; height:28px; fill:#a86e12; stroke:#a86e12; stroke-width:2; stroke-linecap:round; }
 
 .top.has-download{gap:8px}.top.has-download .top-title{min-width:0}.app-download{flex:none;display:inline-flex;align-items:center;justify-content:center;min-height:36px;padding:0 10px;border:1px solid #ffffffb3;border-radius:999px;background:#fff;color:#d91d25;font-size:12px;font-weight:700;text-decoration:none;white-space:nowrap}.app-download:focus-visible{outline:2px solid #fff;outline-offset:3px}@media(max-width:380px){.top.has-download{padding-left:8px;padding-right:8px;gap:5px}.top.has-download .top-title{gap:4px}.top.has-download .top-title h1{font-size:15px}.top.has-download .top-title>span{font-size:clamp(9px,2.65vw,10px)}.app-download{padding:0 7px;font-size:11px}}
+
+.product-detail { display:flex; flex-direction:column; overflow:hidden; padding:0; max-height:90vh; max-height:90dvh; }
+.product-detail-content { min-height:0; overflow-y:auto; padding:24px; overscroll-behavior:contain; }
+.purchase-bar { flex:none; padding:10px 16px calc(10px + env(safe-area-inset-bottom)); background:#fff; border-top:1px solid #eee; box-shadow:0 -3px 12px #0000000d; }
+.purchase-bar .primary { border-radius:24px; min-height:48px; }
