@@ -269,7 +269,9 @@ export function routes(db, secret, uploadDir, {gate,resetOptions,sessions} = {})
   r.post('/admin/users', admin, wrap(async (req, res) => {
     const {phone,password}=req.body, parentPhone=String(req.body.parent_phone || '').trim()
     if (!phoneValid(phone) || typeof password !== 'string' || password.length < 6 || password.length > 64) throw fail('请填写有效的手机号和 6 至 64 位密码')
-    const username='cym'+phone
+    if(req.body.username != null && typeof req.body.username !== 'string')throw fail('\u59d3\u540d\u683c\u5f0f\u65e0\u6548')
+    const name=(req.body.username || '').trim(), username=name || 'cym'+phone
+    if(!/^[\w\u4e00-\u9fa5]{2,20}$/.test(username))throw fail('\u59d3\u540d\u9700\u4e3a 2-20 \u4f4d\u4e2d\u6587\u3001\u5b57\u6bcd\u3001\u6570\u5b57\u6216\u4e0b\u5212\u7ebf')
     if (parentPhone && !phoneValid(parentPhone)) throw fail('上级手机号无效')
     let cents; try { cents=toCents(req.body.balance ?? '0') } catch { throw fail('初始产品券金额无效') }
     if (cents > 999999999999) throw fail('初始产品券金额超出范围')
