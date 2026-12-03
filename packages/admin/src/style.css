@@ -2,3 +2,5 @@
 .image-field,.option-field{display:grid;gap:8px;font-size:13px;color:#607b6b}.image-preview,.option-row{display:flex;align-items:center;gap:10px}.image-preview img{width:76px;height:76px;object-fit:cover;border-radius:8px;border:1px solid #e5eee8}.option-row input{min-width:0;flex:1}.option-field>.outline{justify-self:start}.form button:disabled{opacity:.6;cursor:wait}
 
 .banner-admin-item{display:flex;gap:14px;align-items:center;flex-wrap:wrap;padding:16px 0;border-bottom:1px solid #eee}.banner-admin-item img,.banner-form img{width:min(240px,100%);aspect-ratio:2/1;object-fit:cover;border-radius:8px}.banner-admin-item .outline{width:auto;margin:4px}.banner-form{display:grid;gap:12px}.banner-form label{display:grid;gap:6px}.banner-form input:not([type=checkbox]){max-width:100%;width:100%}
+
+nav .guide-link{display:block;text-decoration:none;text-align:left;padding:13px;border-radius:9px;color:#658074}nav .guide-link:hover,nav .guide-link:focus-visible{background:#e8f7ef;color:#138355}
