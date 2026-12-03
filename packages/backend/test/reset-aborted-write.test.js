@@ -1,0 +1,13 @@
+﻿import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import {mkdtemp,mkdir,rm} from 'node:fs/promises'
+import path from 'node:path'
+import os from 'node:os'
+import mysql from 'mysql2/promise'
+import bcrypt from 'bcryptjs'
+import jwt from 'jsonwebtoken'
+import {createApp} from '../src/app.js'
+
+test('aborted in-flight write drains only after its operation finishes',{skip:process.env.CYM_125_TEST!=='1'},async t=>{
+ const real=mysql.createPool({host:'127.0.0.1',port:33319,user:'root',password:'localtest',database:'cym125_test'}),hash=await bcrypt.hash('testpass',4),suffix=Date.now().toString().slice(-7),name='abort_'+suffix,phone='139'+suffix+'1';const [a]=await real.query('INSERT INTO admins(username,password_hash) VALUES (?,?)',[name,hash]);const [u]=await real.query('INSERT INTO users(phone,username,password_hash) VALUES (?,?,?)',[phone,name,hash]);const dir=await mkdtemp(path.join(os.tmpdir(),'cym-abort-')),backupDir=path.join(dir,'backup'),uploadDir=path.join(dir,'uploads');await mkdir(backupDir);await mkdir(uploadDir);let started,release;const startedP=new Promise(r=>started=r),block=new Promise(r=>release=r);let dumped=false;const db={query:async(sql,args)=>{if(sql.startsWith('UPDATE users SET purchase_count')){started();await block}return real.query(sql,args)},getConnection:()=>real.getConnection()};const secret='aborted-test-secret',resetOptions={backupDir,rootHash:hash,adminHash:hash,dump:async()=>{dumped=true;throw Error('stop before changes')}};const server=createApp({db,secret,uploadDir,resetOptions}).listen(0,'127.0.0.1');await new Promise(r=>server.once('listening',r));t.after(async()=>{release();server.close();await real.query('DELETE FROM users WHERE id=?',[u.insertId]);await real.query('DELETE FROM admins WHERE id=?',[a.insertId]);await real.end();await rm(dir,{recursive:true,force:true})});const token=jwt.sign({id:a.insertId,role:'admin'},secret),base=`http://127.0.0.1:${server.address().port}/api`,headers={authorization:`Bearer ${token}`,'content-type':'application/json'};const abort=new AbortController();const pending=fetch(base+`/admin/users/${u.insertId}/purchase-count`,{method:'PUT',headers,body:JSON.stringify({purchase_count:1}),signal:abort.signal}).catch(()=>null);await startedP;abort.abort();await pending;const reset=fetch(base+'/admin/reset',{method:'POST',headers,body:JSON.stringify({confirm:true,password:'testpass'})});await new Promise(r=>setTimeout(r,300));assert.equal(dumped,false);release();const result=await Promise.race([reset,new Promise((_,reject)=>setTimeout(()=>reject(Error('gate did not drain')),3000))]);assert.equal(result.status,503);assert.equal(dumped,true)
+})

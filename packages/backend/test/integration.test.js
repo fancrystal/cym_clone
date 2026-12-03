@@ -37,8 +37,8 @@ test('MySQL 注册、充值、购买、重复请求及转赠保持账目一致',
   }
   const [created] = await db.query('INSERT INTO users (phone,username,password_hash,invite_code,purchase_count) VALUES (?,?,?,?,1)', [firstPhone,`test_${suffix}`,await bcrypt.hash('testpass',10),invite]); first=created.insertId
   await db.query('INSERT INTO team_notice_state (user_id) VALUES (?)',[first])
-  const registered = await call('/auth/register',{phone:childPhone,username:`child_${suffix}`,password:'testpass',invite_code:invite,alipay_account:'test@example.com'}); const childToken=registered.token
-  const [[found]] = await db.query('SELECT id,parent_id FROM users WHERE phone=?',[childPhone]); child=found.id; assert.equal(found.parent_id,first)
+  const registered = await call('/auth/register',{phone:childPhone,username:`child_${suffix}`,password:'testpass',invite_code:invite}); const childToken=registered.token
+  const [[found]] = await db.query('SELECT id,parent_id,alipay_account FROM users WHERE phone=?',[childPhone]); child=found.id; assert.equal(found.parent_id,first); assert.equal(found.alipay_account,null)
   const admin = await call('/admin/login',{username:process.env.ADMIN_USERNAME || 'admin',password:process.env.ADMIN_PASSWORD})
   const status = async (path, token, method='GET', body) => (await fetch(`http://127.0.0.1:${server.address().port}/api${path}`, {method,headers:{'content-type':'application/json',...(token ? {authorization:`Bearer ${token}`} : {})},...(body ? {body:JSON.stringify(body)} : {})})).status
   assert.equal(await status('/admin/users',childToken),403)

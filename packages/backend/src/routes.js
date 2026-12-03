@@ -1,4 +1,6 @@
-import { recordTeamGrowth, getTeamNotice, acknowledgeTeamNotice } from './commerce/team-notice.js'
+import { trackAsync } from './commerce/request-tracker.js'
+import { runReset } from './commerce/reset-service.js'
+import { recordTeamGrowth, getTeamNotice, acknowledgeTeamNotice, reconcileTeamDepths } from './commerce/team-notice.js'
 ﻿import express from 'express'
 import bcrypt from 'bcryptjs'
 import crypto from 'node:crypto'
@@ -11,7 +13,7 @@ import { resolveRewardRecipient } from './commerce/reward-recipient.js'
 import { withdrawalAmounts } from './commerce/withdrawal.js'
 import { encryptBankAccount, decryptBankAccount } from './commerce/bank-account.js'
 
-const wrap = fn => (req, res, next) => Promise.resolve(fn(req, res)).catch(next)
+const wrap = fn => (req, res, next) => { const done=trackAsync(req,res); Promise.resolve().then(()=>fn(req,res)).catch(error=>{if(!res.destroyed)next(error)}).finally(done) }
 const fail = (message, status = 400) => Object.assign(new Error(message), { status })
 const required = (value, message) => { if (!value) throw fail(message); return value }
 const requestId = value => { if (typeof value !== 'string' || !/^[A-Za-z0-9_-]{16,64}$/.test(value)) throw fail('请求标识无效'); return value }
@@ -29,16 +31,19 @@ const productLists = body => {
 const fingerprint = values => crypto.createHash('sha256').update(JSON.stringify(values)).digest('hex')
 const sameRequest = (row, expected) => { if (row.request_fingerprint !== expected) throw fail('请求标识已用于其他操作', 409); return row }
 
-export function routes(db, secret, uploadDir) {
+export function routes(db, secret, uploadDir, {gate,resetOptions,sessions} = {}) {
   const r = express.Router()
   const authorize = role => async (req, res, next) => {
+    const done=trackAsync(req,res)
     try {
       const identity = jwt.verify((req.headers.authorization || '').replace(/^Bearer\s+/i, ''), secret)
       if (identity.role !== role) throw fail('无权限', 403)
+      if(!sessions.accepts(identity))throw fail('\u8bf7\u5148\u767b\u5f55',401)
       const [[row]] = await db.query(`SELECT id FROM ${role === 'admin' ? 'admins' : 'users'} WHERE id = ?${role === 'user' ? " AND status = 'active'" : ''}`, [identity.id])
       if (!row) throw fail('账户不可用', 401)
+      if(res.destroyed)return
       req.identity = identity; next()
-    } catch (e) { next(e.status ? e : fail('请先登录', 401)) }
+    } catch (e) { if(!res.destroyed)next(e.status ? e : fail('\u8bf7\u5148\u767b\u5f55',401)) } finally { done() }
   }
   const user = authorize('user'), admin = authorize('admin')
   const userOrAdmin = (req,res,next) => { try { const id=jwt.verify((req.headers.authorization||'').replace(/^Bearer\s+/i,''),secret); if(!['user','admin'].includes(id.role))throw fail('无权限',403); return authorize(id.role)(req,res,next) } catch(e){return next(e.status?e:fail('请先登录',401))} }
@@ -77,11 +82,11 @@ export function routes(db, secret, uploadDir) {
   r.post('/admin/banners', admin, wrap(async (req,res) => { const [result] = await db.query('INSERT INTO banners (image_url,title,sort_order,is_active) VALUES (?,?,?,?)', bannerData(req.body)); res.json({data:{id:result.insertId}}) }))
   r.put('/admin/banners/:id', admin, wrap(async (req,res) => { const [result] = await db.query('UPDATE banners SET image_url=?,title=?,sort_order=?,is_active=? WHERE id=?', [...bannerData(req.body), req.params.id]); if (!result.affectedRows) throw fail('轮播图不存在',404); res.json({ok:true}) }))
   r.delete('/admin/banners/:id', admin, wrap(async (req,res) => { const [result] = await db.query('DELETE FROM banners WHERE id=?',[req.params.id]); if (!result.affectedRows) throw fail('轮播图不存在',404); res.json({ok:true}) }))
-  const token = (id, role) => jwt.sign({ id, role }, secret, { expiresIn: '7d' })
-  const transaction = async fn => {
+  const token = (id, role) => jwt.sign({ id, role, ...sessions.claims() }, secret, { expiresIn: '7d' })
+  const transaction = async (fn, {readCommitted=false}={}) => {
     for (let attempt = 0; ; attempt += 1) {
       const c = await db.getConnection()
-      try { await c.beginTransaction(); const result = await fn(c); await c.commit(); return result }
+      try { if(readCommitted)await c.query('SET TRANSACTION ISOLATION LEVEL READ COMMITTED'); await c.beginTransaction(); const result = await fn(c); await c.commit(); return result }
       catch (e) { await c.rollback(); if (attempt >= 2 || !['ER_LOCK_DEADLOCK','ER_LOCK_WAIT_TIMEOUT'].includes(e.code)) throw e }
       finally { c.release() }
       await new Promise(resolve => setTimeout(resolve, 25 * (attempt + 1)))
@@ -95,15 +100,13 @@ export function routes(db, secret, uploadDir) {
     res.json({ token: token(row.id, 'user') })
   }))
   r.post('/auth/register', wrap(async (req, res) => {
-    const { phone, username, password, invite_code, alipay_account } = req.body
+    const { phone, username, password, invite_code } = req.body
     if (!phoneValid(phone) || !/^[\w\u4e00-\u9fa5]{2,20}$/.test(username || '') || typeof password !== 'string' || password.length < 6 || password.length > 64) throw fail('请填写有效的手机号、用户名和密码')
-    if(!alipayValid(alipay_account))throw fail('请填写有效的支付宝账号')
-    const alipayEncrypted=encryptBankAccount(alipay_account.trim(),process.env.WITHDRAWAL_ENCRYPTION_KEY)
     const hash = await bcrypt.hash(password, 10)
     const id = await transaction(async c => {
       const [[parent]] = await c.query("SELECT id FROM users WHERE invite_code = ? AND is_root = 0 AND status = 'active' FOR UPDATE", [String(invite_code || '').toUpperCase()])
       if (!parent) throw fail('邀请码无效')
-      const [result] = await c.query('INSERT INTO users (phone, username, password_hash, alipay_account, invite_code, parent_id) VALUES (?, ?, ?, ?, ?, ?)', [phone, username, hash, alipayEncrypted, crypto.randomBytes(6).toString('hex').toUpperCase(), parent.id])
+      const [result] = await c.query('INSERT INTO users (phone, username, password_hash, invite_code, parent_id) VALUES (?, ?, ?, ?, ?)', [phone, username, hash, crypto.randomBytes(6).toString('hex').toUpperCase(), parent.id])
       await c.query('INSERT INTO team_notice_state (user_id) VALUES (?)', [result.insertId])
       await recordTeamGrowth(c, result.insertId)
       return result.insertId
@@ -250,6 +253,18 @@ export function routes(db, secret, uploadDir) {
       return { id: order.insertId, order_no: orderNo }
     }); res.json({ data })
   }))
+  r.get('/admin/reset/preview',admin,wrap(async(_req,res)=>{
+    const names=['users','admins','products','orders','coupon_transactions','withdrawals','transfers','topups','addresses','support_messages','banners'];const data={};for(const name of names){const [[row]]=await db.query(`SELECT COUNT(*) AS count FROM \`${name}\``);data[name]=Number(row.count)}res.json({data})
+  }))
+  r.post('/admin/reset',admin,wrap(async(req,res)=>{
+    if(req.body.confirm!==true)throw fail('\u8bf7\u5148\u786e\u8ba4\u6e05\u7a7a\u64cd\u4f5c')
+    const [[account]]=await db.query('SELECT password_hash FROM admins WHERE id=?',[req.identity.id]);if(!account||!await bcrypt.compare(String(req.body.password||''),account.password_hash))throw fail('\u7ba1\u7406\u5458\u5bc6\u7801\u9519\u8bef',403)
+    if(!resetOptions?.backupDir||!resetOptions.rootHash||!resetOptions.adminHash||typeof resetOptions.dump!=='function')throw fail('\u5907\u4efd\u6216\u521d\u59cb\u5316\u914d\u7f6e\u4e0d\u5b8c\u6574',503)
+    if(!/^\$2[aby]\$\d{2}\$[./A-Za-z0-9]{53}$/.test(resetOptions.rootHash)||!/^\$2[aby]\$\d{2}\$[./A-Za-z0-9]{53}$/.test(resetOptions.adminHash))throw fail('\u521d\u59cb\u5316\u51ed\u636e\u914d\u7f6e\u65e0\u6548',503)
+    let release;try{release=await gate.begin()}catch{throw fail('\u5f53\u524d\u6709\u5176\u4ed6\u5199\u5165\u4efb\u52a1\uff0c\u8bf7\u7a0d\u540e\u91cd\u8bd5',409)}
+    try{const [[currentAdmin]]=await db.query('SELECT password_hash FROM admins WHERE id=?',[req.identity.id]);if(!sessions.accepts(req.identity)||!currentAdmin||!await bcrypt.compare(String(req.body.password||''),currentAdmin.password_hash))throw fail('\u7ba1\u7406\u5458\u8eab\u4efd\u6216\u5bc6\u7801\u5df2\u53d8\u5316',403)}catch(error){release();throw error}
+    try{const backup=await runReset({...resetOptions,db,uploadDir,adminId:req.identity.id,invalidateSessions:()=>sessions.rotate()});release();res.json({data:{backup_id:path.basename(backup)}})}catch(error){if(!error.maintenanceRequired){release();throw fail('\u5907\u4efd\u6216\u6e05\u7a7a\u5931\u8d25\uff0c\u539f\u6570\u636e\u5df2\u4fdd\u7559\u3002\u8bf7\u8054\u7cfb\u7ef4\u62a4\u4eba\u5458\u3002',503)}throw fail('\u6e05\u7a7a\u672a\u5b8c\u6210\uff0c\u7cfb\u7edf\u5df2\u8fdb\u5165\u7ef4\u62a4\uff0c\u8bf7\u8054\u7cfb\u7ef4\u62a4\u4eba\u5458\u6062\u590d\u3002',503)}
+  }))
   r.get('/admin/users', admin, wrap(async (req, res) => { const q = String(req.query.q || '').trim().slice(0, 100); const pattern = `%${q}%`; const [data] = await db.query('SELECT id,phone,username,invite_code,parent_id,is_root,status,balance,purchase_count,created_at FROM users WHERE (? = ? OR username LIKE ? OR phone LIKE ? OR CAST(id AS CHAR) = ?) ORDER BY id DESC LIMIT 500', [q,'',pattern,pattern,q]); res.json({ data }) }))
   r.post('/admin/users', admin, wrap(async (req, res) => {
     const {phone,password}=req.body, parentPhone=String(req.body.parent_phone || '').trim()
@@ -270,6 +285,18 @@ export function routes(db, secret, uploadDir) {
     })
     res.json({data})
   }))
+  r.delete('/admin/users/:id',admin,wrap(async(req,res)=>{
+    await transaction(async c=>{
+      const [[account]]=await c.query('SELECT id,is_root,balance FROM users WHERE id=? FOR UPDATE',[req.params.id]);if(!account)throw fail('\u7528\u6237\u4e0d\u5b58\u5728',404)
+      if(account.is_root)throw fail('\u7cfb\u7edf\u6839\u8d26\u6237\u4e0d\u80fd\u5220\u9664',409)
+      const [[child]]=await c.query('SELECT id FROM users WHERE parent_id=? LIMIT 1 FOR UPDATE',[account.id]);if(child)throw fail('\u8be5\u7528\u6237\u6709\u4e0b\u7ea7\uff0c\u4e0d\u80fd\u5220\u9664',409)
+      if(toCents(account.balance)!==0)throw fail('\u8be5\u7528\u6237\u6709\u4f59\u989d\uff0c\u4e0d\u80fd\u5220\u9664',409)
+      const [[refs]]=await c.query(`SELECT (EXISTS(SELECT 1 FROM orders WHERE user_id=? OR recipient_id=?) OR EXISTS(SELECT 1 FROM coupon_transactions WHERE user_id=?) OR EXISTS(SELECT 1 FROM withdrawals WHERE user_id=?) OR EXISTS(SELECT 1 FROM transfers WHERE sender_id=? OR recipient_id=?) OR EXISTS(SELECT 1 FROM topups WHERE user_id=?)) AS has_refs`,Array(7).fill(account.id))
+      if(refs.has_refs)throw fail('\u8be5\u7528\u6237\u6709\u4ea4\u6613\u8bb0\u5f55\uff0c\u4e0d\u80fd\u5220\u9664',409)
+      const [ancestors]=await c.query(`WITH RECURSIVE ancestors AS (SELECT parent_id id,1 depth FROM users WHERE id=? AND parent_id IS NOT NULL UNION ALL SELECT u.parent_id,a.depth+1 FROM ancestors a JOIN users u ON u.id=a.id WHERE u.parent_id IS NOT NULL AND a.depth<100) SELECT id FROM ancestors ORDER BY id`,[account.id]);for(const ancestor of ancestors)await c.query('SELECT user_id FROM team_notice_state WHERE user_id=? FOR UPDATE',[ancestor.id]);
+      await c.query('DELETE FROM addresses WHERE user_id=?',[account.id]);await c.query('DELETE FROM support_messages WHERE user_id=?',[account.id]);await c.query('DELETE FROM users WHERE id=?',[account.id]);await reconcileTeamDepths(c,ancestors);await c.query("INSERT INTO admin_audit_log (admin_id,action,target_id) VALUES (?,'delete_user',?)",[req.identity.id,account.id])
+    },{readCommitted:true});res.json({ok:true})
+  }))
   r.get('/admin/users/:id/transactions', admin, wrap(async (req, res) => { const [data] = await db.query('SELECT id,type,amount,description,order_id,created_at FROM coupon_transactions WHERE user_id=? ORDER BY id DESC LIMIT 500', [req.params.id]); res.json({ data }) }))
   r.put('/admin/users/:id/password', admin, wrap(async (req,res) => { const password=req.body.password; if(typeof password!=='string'||password.length<6||password.length>64)throw fail('密码长度为 6 至 64 位'); const [result]=await db.query('UPDATE users SET password_hash=? WHERE id=?',[await bcrypt.hash(password,10),req.params.id]); if(!result.affectedRows)throw fail('用户不存在',404); res.json({ok:true}) }))
   r.put('/admin/users/:id/purchase-count', admin, wrap(async (req,res) => { const value=req.body.purchase_count; if(typeof value!=='number'||!Number.isInteger(value)||value<0||value>4294967294)throw fail('复购次数须为 0 至 4294967294 的整数'); const [[user]]=await db.query('SELECT id FROM users WHERE id=?',[req.params.id]);if(!user)throw fail('用户不存在',404);await db.query('UPDATE users SET purchase_count=? WHERE id=?',[value,req.params.id]);res.json({ok:true}) }))
@@ -278,7 +305,16 @@ export function routes(db, secret, uploadDir) {
     const amount = fromCents(toCents(req.body.amount)), rid = requestId(req.body.request_id), fp = fingerprint([String(req.params.id), amount]); if (toCents(amount) < 1) throw fail('充值金额必须大于零')
     await transaction(async c => { const [[userRow]] = await c.query('SELECT id FROM users WHERE id=? FOR UPDATE', [req.params.id]); if (!userRow) throw fail('用户不存在', 404); const [[old]] = await c.query('SELECT id,request_fingerprint FROM topups WHERE admin_id=? AND request_id=? FOR UPDATE', [req.identity.id,rid]); if (old) return sameRequest(old,fp); await c.query('UPDATE users SET balance = balance + ? WHERE id = ?', [amount, req.params.id]); await c.query('INSERT INTO topups (admin_id,user_id,request_id,request_fingerprint,amount) VALUES (?,?,?,?,?)', [req.identity.id,req.params.id,rid,fp,amount]); await c.query("INSERT INTO coupon_transactions (user_id,type,amount,description) VALUES (?, 'topup', ?, ?)", [req.params.id, amount, `管理员 ${req.identity.id} 充值`]) }); res.json({ ok: true })
   }))
-  r.get('/admin/products', admin, wrap(async (_req, res) => { const [data] = await db.query('SELECT * FROM products ORDER BY id DESC'); res.json({ data }) }))
+  r.get('/admin/products', admin, wrap(async (_req, res) => { const [data] = await db.query('SELECT * FROM products ORDER BY sort_order ASC, id DESC'); res.json({ data }) }))
+  r.put('/admin/products/:id/order',admin,wrap(async(req,res)=>{
+    const value=req.body.sort_order
+    if(!Number.isInteger(value)||value < -2147483648||value > 2147483647)throw fail('\u6392\u5e8f\u5fc5\u987b\u4e3a\u6709\u6548\u6574\u6570')
+    const [[row]]=await db.query('SELECT id FROM products WHERE id=?',[req.params.id]);if(!row)throw fail('\u5546\u54c1\u4e0d\u5b58\u5728',404)
+    await db.query('UPDATE products SET sort_order=? WHERE id=?',[value,req.params.id]);res.json({ok:true})
+  }))
+  r.put('/admin/products/:id/pin',admin,wrap(async(req,res)=>{
+    await transaction(async c=>{const [rows]=await c.query('SELECT id,sort_order FROM products ORDER BY id FOR UPDATE');if(!rows.some(row=>String(row.id)===String(req.params.id)))throw fail('\u5546\u54c1\u4e0d\u5b58\u5728',404);const min=rows.reduce((n,row)=>Math.min(n,row.sort_order),0);if(min<=-2147483648)throw fail('\u6392\u5e8f\u5df2\u5230\u6700\u5c0f\u503c');await c.query('UPDATE products SET sort_order=? WHERE id=?',[min-1,req.params.id])});res.json({ok:true})
+  }))
   r.post('/admin/products', admin, wrap(async (req, res) => {
     const b = req.body; required(b.name, '请输入商品名称'); const cost = fromCents(toCents(b.cost)), reward = fromCents(toCents(b.reward)); const stock = Number(b.stock)
     const {options,images}=productLists(b)

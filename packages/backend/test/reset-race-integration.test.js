@@ -1,0 +1,14 @@
+﻿import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import {mkdtemp,mkdir,writeFile,readFile,rm} from 'node:fs/promises'
+import path from 'node:path'
+import os from 'node:os'
+import mysql from 'mysql2/promise'
+import bcrypt from 'bcryptjs'
+import jwt from 'jsonwebtoken'
+import {createApp} from '../src/app.js'
+test('admin password is rechecked after waiting for active writes',{skip:process.env.CYM_125_TEST!=='1'},async t=>{
+ const cfg={host:'127.0.0.1',port:33319,user:'root',password:'localtest'},admin=await mysql.createConnection({...cfg,multipleStatements:true});await admin.query('DROP DATABASE IF EXISTS cym_reset_race_case');await admin.query('CREATE DATABASE cym_reset_race_case');await admin.changeUser({database:'cym_reset_race_case'});await admin.query(await readFile(new URL('../schema.sql',import.meta.url),'utf8'));const real=mysql.createPool({...cfg,database:'cym_reset_race_case'}),tmp=await mkdtemp(path.join(os.tmpdir(),'cym-race-')),backupDir=path.join(tmp,'backups'),uploadDir=path.join(tmp,'uploads');await mkdir(backupDir);await mkdir(uploadDir);
+ const hash=await bcrypt.hash('firstpass',4),newHash=await bcrypt.hash('secondpass',4);const [a]=await real.query('INSERT INTO admins(username,password_hash) VALUES (?,?)',['admin',hash]);const [u]=await real.query('INSERT INTO users(phone,username,password_hash) VALUES (?,?,?)',['13800000001','user',hash]);let start,allow;const started=new Promise(r=>start=r),wait=new Promise(r=>allow=r);const db={query:async(sql,args)=>{if(sql.startsWith('UPDATE users SET purchase_count')){start();await wait}return real.query(sql,args)},getConnection:()=>real.getConnection()};const secret='race-secret',resetOptions={backupDir,rootHash:hash,adminHash:hash,dump:async p=>writeFile(p,'SQL')},server=createApp({db,secret,uploadDir,resetOptions}).listen(0,'127.0.0.1');await new Promise(r=>server.once('listening',r));t.after(async()=>{allow();server.close();await real.end();await admin.query('DROP DATABASE IF EXISTS cym_reset_race_case');await admin.end();await rm(tmp,{recursive:true,force:true})});const base=`http://127.0.0.1:${server.address().port}/api`,token=jwt.sign({id:a.insertId,role:'admin'},secret),headers={authorization:`Bearer ${token}`,'content-type':'application/json'};
+ const ongoing=fetch(base+`/admin/users/${u.insertId}/purchase-count`,{method:'PUT',headers,body:JSON.stringify({purchase_count:1})});await started;const reset=fetch(base+'/admin/reset',{method:'POST',headers,body:JSON.stringify({confirm:true,password:'firstpass'})});await new Promise(r=>setTimeout(r,100));await real.query('UPDATE admins SET password_hash=? WHERE id=?',[newHash,a.insertId]);allow();assert.equal((await ongoing).status,200);assert.equal((await reset).status,403);assert.equal((await real.query('SELECT COUNT(*) n FROM users'))[0][0].n,1)
+})

@@ -30,3 +30,14 @@ export async function acknowledgeTeamNotice(c, userId, seen) {
   const state=acknowledgeNotice({highest:Number(row.highest_depth),from:row.pending_from === null ? null : Number(row.pending_from),to:row.pending_to === null ? null : Number(row.pending_to)},seen)
   await c.query('UPDATE team_notice_state SET pending_from=?,pending_to=? WHERE user_id=?',[state.from,state.to,userId])
 }
+
+export async function reconcileTeamDepths(c, ancestors) {
+  for (const ancestor of ancestors) {
+    const [[row]]=await c.query('SELECT highest_depth,pending_from,pending_to FROM team_notice_state WHERE user_id=? FOR UPDATE',[ancestor.id])
+    if(!row)throw new Error('Missing team notice baseline')
+    const [[count]]=await c.query(`WITH RECURSIVE team AS (SELECT id,1 depth FROM users WHERE parent_id=? UNION ALL SELECT u.id,t.depth+1 FROM users u JOIN team t ON u.parent_id=t.id WHERE t.depth<100) SELECT COALESCE(MAX(depth),0) depth FROM team`,[ancestor.id])
+    const depth=Number(count.depth), from=row.pending_from===null?null:Number(row.pending_from), oldTo=row.pending_to===null?null:Number(row.pending_to)
+    const to=oldTo===null?null:Math.min(oldTo,depth), keep=from!==null && to!==null && to>from
+    await c.query('UPDATE team_notice_state SET highest_depth=?,pending_from=?,pending_to=? WHERE user_id=?',[depth,keep?from:null,keep?to:null,ancestor.id])
+  }
+}
