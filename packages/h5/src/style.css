@@ -45,3 +45,4 @@
   }
 }
 @media(forced-colors:active){.top .top-title h1 .brand-name{color:CanvasText;filter:none}}
+.pioneer-badge{display:inline-flex;align-items:center;gap:6px;margin:0 8px 4px 0;padding:5px 13px 5px 7px;border:1px solid #e3ba69;border-radius:999px;background:linear-gradient(120deg,#fff7db,#f3cf83);color:#70420a;font-size:13px;font-weight:800;letter-spacing:1px;box-shadow:0 2px 8px #995e1b24}.pioneer-badge svg{width:22px;height:22px;fill:#b4781b;stroke:#8d5710;stroke-width:1.2}
