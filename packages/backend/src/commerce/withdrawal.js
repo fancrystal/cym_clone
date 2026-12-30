@@ -1,9 +1,9 @@
-import { fromCents } from './money.js'
+﻿import { fromCents, toCents } from './money.js'
 
 export function withdrawalAmounts(value) {
-  if (!/^[1-9]\d*$/.test(String(value))) throw new Error('提现金额须为 50 的整数倍')
-  const amount=Number(value)
-  if (!Number.isSafeInteger(amount) || amount < 50 || amount % 50 !== 0 || amount > 9999999999) throw new Error('提现金额至少 50 且必须为 50 的整数倍')
-  const cents=amount*100, fee=amount*6
-  return {amount:fromCents(cents),fee:fromCents(fee),net:fromCents(cents-fee)}
+  let cents
+  try { cents = toCents(value) } catch { throw new Error('提现金额格式无效，最多保留两位小数') }
+  if (cents < 14900 || cents > 999999999900) throw new Error('提现金额最低为 149')
+  const fee = Math.floor((cents * 6 + 50) / 100)
+  return { amount: fromCents(cents), fee: fromCents(fee), net: fromCents(cents - fee) }
 }

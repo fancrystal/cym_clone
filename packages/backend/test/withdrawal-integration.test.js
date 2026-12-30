@@ -21,24 +21,24 @@ test('提现幂等扣款、并发余额保护和审核驳回退款', {skip:proce
   t.after(async()=>{await new Promise(resolve=>server.close(resolve));await db.query('DELETE FROM coupon_transactions WHERE user_id=?',[userId]);await db.query('DELETE FROM withdrawals WHERE user_id=?',[userId]);await db.query('DELETE FROM users WHERE id=?',[userId]);await db.end();await rm(uploadDir,{recursive:true,force:true})})
   const user=jwt.sign({id:userId,role:'user'},process.env.JWT_SECRET), adminToken=jwt.sign({id:admin.id,role:'admin'},process.env.JWT_SECRET), base=`http://127.0.0.1:${server.address().port}/api`
   const request=(path,token,method,body)=>fetch(base+path,{method,headers:{'content-type':'application/json',authorization:`Bearer ${token}`},body:JSON.stringify(body)})
-  const payload={amount:'100',account_name:'测试用户',alipay_account:'test@example.com',password:'testpass',request_id:crypto.randomUUID()}
-  assert.equal((await request('/withdrawals',user,'POST',{...payload,amount:'55'})).status,400)
+  const payload={amount:'149.09',account_name:'测试用户',alipay_account:'test@example.com',password:'testpass',request_id:crypto.randomUUID()}
+  assert.equal((await request('/withdrawals',user,'POST',{...payload,amount:'148.99'})).status,400)
   assert.equal((await request('/withdrawals',user,'POST',{...payload,password:'wrong'})).status,400)
   const [a,b]=await Promise.all([request('/withdrawals',user,'POST',payload),request('/withdrawals',user,'POST',payload)]);assert.equal(a.status,200);assert.equal(b.status,200)
   const x=(await a.json()).data,y=(await b.json()).data;assert.equal(x.id,y.id)
   const userList=await (await fetch(base+'/withdrawals',{headers:{authorization:`Bearer ${user}`}})).json();assert.equal(userList.data[0].account_number,'****.com')
   const adminList=await (await fetch(base+'/admin/withdrawals',{headers:{authorization:`Bearer ${adminToken}`}})).json();assert.equal(adminList.data.find(row=>row.id===x.id).account_number,'****.com')
   const adminDetail=await (await fetch(base+`/admin/withdrawals/${x.id}`,{headers:{authorization:`Bearer ${adminToken}`}})).json();assert.equal(adminDetail.data.account_number,'test@example.com')
-  const [[pending]]=await db.query('SELECT amount,fee,net,status FROM withdrawals WHERE id=?',[x.id]);assert.deepEqual(pending,{amount:'100.00',fee:'6.00',net:'94.00',status:'pending'})
+  const [[pending]]=await db.query('SELECT amount,fee,net,status FROM withdrawals WHERE id=?',[x.id]);assert.deepEqual(pending,{amount:'149.09',fee:'8.95',net:'140.14',status:'pending'})
   const [[encrypted]]=await db.query('SELECT alipay_account FROM users WHERE id=?',[userId]);assert.ok(encrypted.alipay_account.startsWith('v1:'));assert.ok(!encrypted.alipay_account.includes('test@example.com'))
   assert.equal((await (await fetch(base+'/account/alipay',{headers:{authorization:`Bearer ${user}`}})).json()).data.masked,'****.com')
-  const [[state]]=await db.query('SELECT balance FROM users WHERE id=?',[userId]);assert.equal(state.balance,'100.00')
+  const [[state]]=await db.query('SELECT balance FROM users WHERE id=?',[userId]);assert.equal(state.balance,'50.91')
   assert.equal((await request('/withdrawals',user,'POST',{...payload,amount:'150',request_id:crypto.randomUUID()})).status,400)
   assert.equal((await request(`/admin/withdrawals/${x.id}/reject`,user,'POST',{reason:'测试'})).status,403)
   const [r1,r2]=await Promise.all([request(`/admin/withdrawals/${x.id}/reject`,adminToken,'POST',{reason:'测试'}),request(`/admin/withdrawals/${x.id}/reject`,adminToken,'POST',{reason:'测试'})]);assert.deepEqual([r1.status,r2.status].sort(),[200,409])
   const [[after]]=await db.query('SELECT balance FROM users WHERE id=?',[userId]);assert.equal(after.balance,'200.00')
   const [[logs]]=await db.query("SELECT COUNT(*) count FROM coupon_transactions WHERE user_id=? AND type='withdrawal_refund'",[userId]);assert.equal(logs.count,1)
-  const second=await request('/withdrawals',user,'POST',{...payload,alipay_account:'',amount:'50',request_id:crypto.randomUUID()});assert.equal(second.status,200);const id=(await second.json()).data.id
+  const second=await request('/withdrawals',user,'POST',{...payload,alipay_account:'',amount:'149',request_id:crypto.randomUUID()});assert.equal(second.status,200);const id=(await second.json()).data.id
   assert.equal((await request(`/admin/withdrawals/${id}/paid`,adminToken,'POST',{})).status,409)
   assert.equal((await request(`/admin/withdrawals/${id}/approve`,adminToken,'POST',{})).status,200)
   assert.equal((await request(`/admin/withdrawals/${id}/reject`,adminToken,'POST',{reason:'测试'})).status,409)
@@ -54,5 +54,5 @@ test('提现幂等扣款、并发余额保护和审核驳回退款', {skip:proce
   const [[file]]=await db.query('SELECT proof_file FROM withdrawals WHERE id=?',[id]);assert.notEqual((await fetch(base+`/uploads/.withdrawal-proofs/${file.proof_file}`)).status,200)
   const record=await (await fetch(base+'/withdrawals',{headers:{authorization:`Bearer ${user}`}})).json();assert.equal(record.data.find(w=>w.id===id).transfer_note,'流水号 TEST')
   assert.equal((await request(`/admin/withdrawals/${id}/reject`,adminToken,'POST',{reason:'测试'})).status,409)
-  const [[final]]=await db.query('SELECT balance FROM users WHERE id=?',[userId]);assert.equal(final.balance,'150.00')
+  const [[final]]=await db.query('SELECT balance FROM users WHERE id=?',[userId]);assert.equal(final.balance,'51.00')
 })
